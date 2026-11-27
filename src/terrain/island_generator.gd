@@ -181,23 +181,33 @@ func _surface_mat(x: int, z: int, h: float, slope: float, s: float) -> int:
 
 
 func _fill() -> void:
-	var nx := TerrainData.NX
-	var slabs := []
-	var cols := 16
-	for i in range(0, nx, cols):
-		slabs.append({"x0": i, "x1": mini(i + cols, nx)})
-	var task := WorkerThreadPool.add_group_task(func(j: int) -> void: _fill_slab(slabs[j]), slabs.size())
+	# one task per chunk column (32 x 32 columns, full height): its five
+	# chunks are one contiguous block of the chunk-major volume
+	var jobs := []
+	for cx in TerrainData.CX:
+		for cz in TerrainData.CZ:
+			jobs.append({"cx": cx, "cz": cz})
+	var task := WorkerThreadPool.add_group_task(func(j: int) -> void: _fill_block(jobs[j]), jobs.size())
 	WorkerThreadPool.wait_for_group_task_completion(task)
 	data.mat = PackedByteArray()
 	data.tops = PackedInt32Array()
+	data.tops.resize(TerrainData.NX * TerrainData.NZ)
 	data.surface = PackedByteArray()
-	for sl in slabs:
-		data.mat.append_array(sl["m"])
-		data.tops.append_array(sl["t"])
-		data.surface.append_array(sl["sm"])
+	data.surface.resize(TerrainData.NX * TerrainData.NZ)
+	for jb in jobs:
+		data.mat.append_array(jb["m"])
+		var t: PackedInt32Array = jb["t"]
+		var sm: PackedByteArray = jb["sm"]
+		var i := 0
+		for lx in TerrainData.CHUNK:
+			var row: int = (jb["cx"] * TerrainData.CHUNK + lx) * TerrainData.NZ + jb["cz"] * TerrainData.CHUNK
+			for lz in TerrainData.CHUNK:
+				data.tops[row + lz] = t[i]
+				data.surface[row + lz] = sm[i]
+				i += 1
 
 
-func _fill_slab(sl: Dictionary) -> void:
+func _fill_block(jb: Dictionary) -> void:
 	var nz := TerrainData.NZ
 	var ny := TerrainData.NY
 	var nx := TerrainData.NX
@@ -205,16 +215,18 @@ func _fill_slab(sl: Dictionary) -> void:
 	var hs := data.heights
 	var coast: PackedFloat32Array = data.get_meta("coast")
 	var m := PackedByteArray()
-	m.resize((sl["x1"] - sl["x0"]) * nz * ny)
+	m.resize(TerrainData.CY * TerrainData.CS3)
 	var tops := PackedInt32Array()
-	tops.resize((sl["x1"] - sl["x0"]) * nz)
+	tops.resize(TerrainData.CHUNK * TerrainData.CHUNK)
 	var sm := PackedByteArray()
 	sm.resize(tops.size())
 	var ci := 0
-	for x in range(sl["x0"], sl["x1"]):
+	for lx in TerrainData.CHUNK:
+		var x: int = jb["cx"] * TerrainData.CHUNK + lx
 		var xa := maxi(x - 1, 0)
 		var xb := mini(x + 1, nx - 1)
-		for z in nz:
+		for lz in TerrainData.CHUNK:
+			var z: int = jb["cz"] * TerrainData.CHUNK + lz
 			var h := hs[x * nz + z]
 			var za := maxi(z - 1, 0)
 			var zb := mini(z + 1, nz - 1)
@@ -224,7 +236,7 @@ func _fill_slab(sl: Dictionary) -> void:
 			var surf := _surface_mat(x, z, h, slope, coast[x * nz + z])
 			var n := clampi(roundi((h - TerrainData.ORIGIN.y) / vs), 3, ny - 2)
 			var top := n - 1
-			var base := ci * ny
+			var col_off := ((lx << 5) + lz) << 5
 			var sub := TerrainData.ROCK if surf != TerrainData.BASALT else TerrainData.BASALT
 			for y in n:
 				var depth := top - y
@@ -240,13 +252,13 @@ func _fill_slab(sl: Dictionary) -> void:
 				elif surf == TerrainData.GRAVEL:
 					if depth < 2:
 						c = TerrainData.GRAVEL
-				m[base + y] = c
+				m[((y >> 5) << 15) + col_off + (y & 31)] = c
 			tops[ci] = top
 			sm[ci] = surf
 			ci += 1
-	sl["m"] = m
-	sl["t"] = tops
-	sl["sm"] = sm
+	jb["m"] = m
+	jb["t"] = tops
+	jb["sm"] = sm
 
 
 # ------------------------------------------------------------ features
@@ -258,7 +270,7 @@ func _world_cell(p: Vector3) -> Vector3i:
 func _put(x: int, y: int, z: int, m: int) -> void:
 	if not TerrainData.inside(x, y, z):
 		return
-	data.mat[(x * TerrainData.NZ + z) * TerrainData.NY + y] = m
+	data.mat[TerrainData.idx(x, y, z)] = m
 	var c := x * TerrainData.NZ + z
 	if m != TerrainData.AIR and y > data.tops[c]:
 		data.tops[c] = y
@@ -298,7 +310,7 @@ func carve(center: Vector3, r: float, floor_y: float) -> void:
 				q.y *= 1.35
 				var n := _n_detail.get_noise_3d(p.x * 0.6, p.y * 0.6, p.z * 0.6)
 				if q.length() < r * (1.0 + 0.18 * n) and TerrainData.inside(x, y, z):
-					data.mat[(x * TerrainData.NZ + z) * TerrainData.NY + y] = TerrainData.AIR
+					data.mat[TerrainData.idx(x, y, z)] = TerrainData.AIR
 					data.full_chunks[Vector3i(x / TerrainData.CHUNK, y / TerrainData.CHUNK, z / TerrainData.CHUNK)] = true
 
 

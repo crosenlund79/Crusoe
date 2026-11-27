@@ -11,21 +11,23 @@ Active game: **Crusoe** (Mission 001). This file **records** decisions and appro
 - **Confirmed mechanics and constraints:** Small handcrafted/procedurally assisted island with water in every direction; terrain must stay editable (future excavation/building); weather state drives wind, waves, vegetation, sky; eventual host-authoritative co-op multiplayer kept in mind; companion survivor present but its role is undecided
 - **Explicitly out of scope:** For Mission 001: hunger/thirst, crafting trees, inventory management, excavation gameplay, mining, smelting, building, wildlife AI, combat, companion AI, story/quests, escape mechanics, full multiplayer, save/load
 - **Existing modules / boundaries:** See README layout (terrain, voxel, ocean, weather, vegetation, props, characters, player, ui, common)
-- **Testing framework (GUT or GdUnit4) and commands:** User directed smoke testing only for Mission 001: `tools/smoke.gd` (headless) and `tools/check.sh`; no framework chosen yet
+- **Testing framework (GUT or GdUnit4) and commands:** User directed smoke / performance testing only for Mission 001: `tools/smoke.gd`, `tools/edit_bench.gd` (headless), `tools/bench.gd` (rendered) and `tools/check.sh`; no framework chosen yet
 - **Target platforms:** Windows x64 portable build via GitHub Actions (user-requested for Mission 001)
 - **Asset override notes:** Runtime `custom/` folder overrides required; see `assets/README.md`
 
 ## Current approved development objective
 
-**Status: Mission 001, Checkpoint A (visual prototype) in delivery.**
+**Status: Mission 001 — Performance First, delivered for playtesting.**
 
-- **User approval (reference / summary):** User message "Mission 001 — A Shore Unknown" (2026-11-27), then "Change to delivery strategy" introducing Checkpoint A; Checkpoint B only after explicit approval.
-- **Objective:** Checkpoint A — playable visual prototype of the island.
-- **In scope:** Voxel terrain + collision; ocean, sky, weather, lighting; vegetation; wreckage and opening beach; companion; first-person movement/look/collision; weather hotkeys; a way to exit; launch straight into the game; Windows x64 Actions build.
-- **Out of scope (Checkpoint B, pending approval, not cancelled):** Tree interaction, harvesting, resources + HUD, environmental audio, menus and settings, F10 developer menu, remaining Mission 001 requirements.
-- **Acceptance criteria / done when:** Smoke test passes; pushed; Windows artifact built and downloadable; user playtests visually.
-- **Relevant module tests:** `tools/smoke.gd` (boot, intro, walk/step-up, jump, weather keys, swimming).
-- **Relevant integration/manual checks:** User visual playtest of the Windows build.
+- **User approval (reference / summary):** User message "Mission 001 — Performance First" (2026-11-27): remaining gameplay suspended; full technical freedom to improve performance and establish a viable foundation; recoverable checkpoint first; diagnostics overlay; Windows build; stop for playtest.
+- **Objective:** Substantial, measured performance improvement with an architecture that supports editing, persistence and multiplayer later.
+- **In scope:** Profiling, terrain / vegetation / rendering rework, threading, diagnostics overlay (F3) and benchmark, terrain-edit experiment, Windows build.
+- **Out of scope:** Remaining Mission 001 gameplay (Checkpoint B items: tree interaction, harvesting, resources + HUD, audio, menus / settings, F10 menu) — pending, not cancelled.
+- **Acceptance criteria / done when:** Measured before/after improvement documented (`docs/PERFORMANCE.md`); smoke test passes; pushed; Windows artifact available; user playtests performance.
+- **Relevant module tests:** `tools/smoke.gd`, `tools/edit_bench.gd`, `tools/mesh_census.gd`, `tools/bench.gd`.
+- **Relevant integration/manual checks:** User playtest with F3 / F8 on real hardware.
+
+Previous objective: Checkpoint A (visual prototype) delivered at commit `7b69b06`.
 
 ## Proposals awaiting user approval
 

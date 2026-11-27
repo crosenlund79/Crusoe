@@ -1,152 +1,231 @@
 class_name TerrainMesher
 extends RefCounted
-## Face-culled voxel mesher with baked per-vertex ambient occlusion for one
-## chunk of TerrainData. Adapted from VoxelRacing's / SirensWentQuiet's
-## VoxelMesher (every exposed face is one quad, COLOR.a carries 0fps-style
-## vertex AO, the quad is split along the diagonal that keeps AO smooth) to
-## the island's column-major volume and its per-chunk height ranges.
+## Greedy voxel mesher for one terrain chunk, working on a padded snapshot
+## (TerrainData.snapshot) so it runs on worker threads without touching the
+## live volume.
 ##
-## Vertex data: COLOR = material colour (sRGB, with per-voxel jitter) + AO,
-## UV = (material id, per-voxel random), UV2 = face corner (shader bevel).
-## Thread-safe: reads the data only (call from WorkerThreadPool).
+## Pass 1 finds every exposed face and its 0fps-style corner AO (the same AO
+## as VoxelRacing's / SirensWentQuiet's VoxelMesher). Pass 2 merges
+## coplanar faces of the same material whose four AO corners are equal
+## (open ground, cliff faces, sea floor) into large quads; faces with an AO
+## gradient stay single so the shading is unchanged. Per-voxel colour
+## jitter, micro detail and the voxel bevel are computed in the terrain
+## shader from world position, so merging does not lose the voxel look.
+##
+## Output: render arrays (faces deeper than ABYSS are left out - the deep
+## ocean hides them anyway) and collision triangles (all faces).
 
 const AO_CURVE := [0.38, 0.6, 0.82, 1.0]
 const NORMALS := [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 1, 0), Vector3(0, -1, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]
 const NORMAL_I := [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
 const TAN_U := [Vector3i(0, 1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, 1), Vector3i(1, 0, 0), Vector3i(1, 0, 0), Vector3i(0, 1, 0)]
 const TAN_V := [Vector3i(0, 0, 1), Vector3i(0, 1, 0), Vector3i(1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 1, 0), Vector3i(1, 0, 0)]
-const CORNER_UV := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
 const FACE_SHADE := [0.88, 0.88, 1.0, 0.6, 0.84, 0.84]
+const ABYSS := -9.0
+## Merge rules in the face key: AO equal at all corners merges both ways;
+## AO varying only across u merges along v, only across v merges along u.
+const NO_U := 1 << 16
+const NO_V := 1 << 17
 
 
-static func _delta(v: Vector3i) -> int:
-	return v.x * TerrainData.DX + v.y * TerrainData.DY + v.z * TerrainData.DZ
+static func _pdelta(v: Vector3i) -> int:
+	return v.x * TerrainData.PDX + v.y * TerrainData.PDY + v.z * TerrainData.PDZ
 
 
-static func _hash3(x: int, y: int, z: int) -> float:
-	var h := (x * 374761393 + y * 668265263 + z * 2147483647) & 0x7fffffff
-	h = ((h ^ (h >> 13)) * 1274126177) & 0x7fffffff
-	return float(h & 0xffff) / 65535.0
+static func _axis(v: Vector3i) -> int:
+	return 0 if v.x != 0 else (1 if v.y != 0 else 2)
 
 
-## Range of cells [lo, hi) a chunk needs to look at, or an empty range.
+## Local y range [y0, y1) a chunk needs to look at, or [] if it has no faces.
 static func chunk_range(d: TerrainData, k: Vector3i) -> Array:
-	var x0 := maxi(k.x * TerrainData.CHUNK, 1)
-	var x1 := mini(k.x * TerrainData.CHUNK + TerrainData.CHUNK, TerrainData.NX - 1)
-	var z0 := maxi(k.z * TerrainData.CHUNK, 1)
-	var z1 := mini(k.z * TerrainData.CHUNK + TerrainData.CHUNK, TerrainData.NZ - 1)
-	var y0 := maxi(k.y * TerrainData.CHUNK, 1)
-	var y1 := mini(k.y * TerrainData.CHUNK + TerrainData.CHUNK, TerrainData.NY - 1)
+	var y0 := 0
+	var y1 := TerrainData.CHUNK
 	if not d.full_chunks.has(k):
 		var lo := 1 << 20
 		var hi := -1
 		var tops := d.tops
-		for x in range(x0 - 1, x1 + 1):
-			for z in range(z0 - 1, z1 + 1):
+		var x0 := k.x * TerrainData.CHUNK
+		var z0 := k.z * TerrainData.CHUNK
+		for x in range(maxi(x0 - 1, 0), mini(x0 + TerrainData.CHUNK + 1, TerrainData.NX)):
+			for z in range(maxi(z0 - 1, 0), mini(z0 + TerrainData.CHUNK + 1, TerrainData.NZ)):
 				var t := tops[x * TerrainData.NZ + z]
 				lo = mini(lo, t)
-				if x >= x0 and x < x1 and z >= z0 and z < z1:
+				if x >= x0 and x < x0 + TerrainData.CHUNK and z >= z0 and z < z0 + TerrainData.CHUNK:
 					hi = maxi(hi, t)
-		y0 = maxi(y0, lo)
-		y1 = mini(y1, hi + 1)
+		y0 = maxi(0, lo - k.y * TerrainData.CHUNK)
+		y1 = mini(TerrainData.CHUNK, hi + 1 - k.y * TerrainData.CHUNK)
 	if y1 <= y0:
 		return []
-	return [Vector3i(x0, y0, z0), Vector3i(x1, y1, z1)]
+	return [y0, y1]
 
 
-## Mesh arrays for chunk k (world-space vertices), or [] if it has no faces.
-static func build(d: TerrainData, k: Vector3i) -> Array:
-	var rng := chunk_range(d, k)
-	if rng.is_empty():
-		return []
-	var lo: Vector3i = rng[0]
-	var hi: Vector3i = rng[1]
-	var mat := d.mat
+## Mesh chunk k from its padded snapshot over local rows [y0, y1).
+## Returns {"render": Array (mesh arrays or empty), "faces": PackedVector3Array,
+## "quads": int, "raw_faces": int}.
+static func build(snap: PackedByteArray, k: Vector3i, y0: int, y1: int) -> Dictionary:
+	var C := TerrainData.CHUNK
 	var vs := TerrainData.VS
+	var lo := Vector3i(0, y0, 0)
+	var dims := Vector3i(C, y1 - y0, C)
 	var ao_curve := PackedFloat32Array(AO_CURVE)
 	var pal := PackedColorArray(TerrainData.PALETTE)
+	# per direction: snapshot deltas, mask strides for x/y/z, mask sizes
 	var dn := PackedInt32Array()
 	var du := PackedInt32Array()
 	var dv := PackedInt32Array()
-	var corners := []
+	var stx := PackedInt32Array()
+	var sty := PackedInt32Array()
+	var stz := PackedInt32Array()
+	var lens := []   # [len_n, len_u, len_v]
+	var masks := []
+	var lists := []
 	for f in 6:
-		dn.append(_delta(NORMAL_I[f]))
-		du.append(_delta(TAN_U[f]))
-		dv.append(_delta(TAN_V[f]))
-		var n := Vector3(NORMAL_I[f])
-		var u := Vector3(TAN_U[f])
-		var v := Vector3(TAN_V[f])
-		var c := Vector3(0.5, 0.5, 0.5) + n * 0.5
-		corners.append(PackedVector3Array([(c - (u + v) * 0.5) * vs, (c + (u - v) * 0.5) * vs, (c + (u + v) * 0.5) * vs, (c + (v - u) * 0.5) * vs]))
+		dn.append(_pdelta(NORMAL_I[f]))
+		du.append(_pdelta(TAN_U[f]))
+		dv.append(_pdelta(TAN_V[f]))
+		var na := _axis(NORMAL_I[f])
+		var ua := _axis(TAN_U[f])
+		var va := _axis(TAN_V[f])
+		var ln := dims[na]
+		var lu := dims[ua]
+		var lv := dims[va]
+		lens.append(Vector3i(ln, lu, lv))
+		var st := [0, 0, 0]
+		st[na] = lu * lv
+		st[ua] = lv
+		st[va] = 1
+		stx.append(st[0])
+		sty.append(st[1])
+		stz.append(st[2])
+		var mk := PackedInt32Array()
+		mk.resize(ln * lu * lv)
+		masks.append(mk)
+		lists.append(PackedInt32Array())
+	# pass 1: exposed faces and their AO
+	var raw := 0
+	for x in C:
+		for z in C:
+			var cb := ((x + 1) * TerrainData.PAD + (z + 1)) * TerrainData.PAD + 1
+			for y in range(y0, y1):
+				var i := cb + y
+				var m := snap[i]
+				if m == 0:
+					continue
+				if snap[i + 1] != 0 and snap[i - 1] != 0 and snap[i + TerrainData.PDZ] != 0 and snap[i - TerrainData.PDZ] != 0 \
+						and snap[i + TerrainData.PDX] != 0 and snap[i - TerrainData.PDX] != 0:
+					continue
+				for f in 6:
+					var a := i + dn[f]
+					if snap[a] != 0:
+						continue
+					var u := du[f]
+					var v := dv[f]
+					var s_um := 1 if snap[a - u] != 0 else 0
+					var s_up := 1 if snap[a + u] != 0 else 0
+					var s_vm := 1 if snap[a - v] != 0 else 0
+					var s_vp := 1 if snap[a + v] != 0 else 0
+					var ao0 := 0 if (s_um and s_vm) else 3 - (s_um + s_vm + (1 if snap[a - u - v] != 0 else 0))
+					var ao1 := 0 if (s_up and s_vm) else 3 - (s_up + s_vm + (1 if snap[a + u - v] != 0 else 0))
+					var ao2 := 0 if (s_up and s_vp) else 3 - (s_up + s_vp + (1 if snap[a + u + v] != 0 else 0))
+					var ao3 := 0 if (s_um and s_vp) else 3 - (s_um + s_vp + (1 if snap[a - u + v] != 0 else 0))
+					var key := m | (ao0 << 8) | (ao1 << 10) | (ao2 << 12) | (ao3 << 14)
+					if ao0 != ao3 or ao1 != ao2:
+						key |= NO_V   # varies along v: do not stretch along v
+					if ao0 != ao1 or ao3 != ao2:
+						key |= NO_U
+					var mi := x * stx[f] + (y - y0) * sty[f] + z * stz[f]
+					masks[f][mi] = key
+					lists[f].append(mi)
+					raw += 1
+	# pass 2: greedy merge, emit quads
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
 	var uvs := PackedVector2Array()
-	var uv2s := PackedVector2Array()
 	var inds := PackedInt32Array()
+	var faces := PackedVector3Array()
+	var org := TerrainData.ORIGIN + Vector3(k * C) * vs
 	var nverts := 0
-	var org := TerrainData.ORIGIN
-	for x in range(lo.x, hi.x):
-		for z in range(lo.z, hi.z):
-			var colbase := (x * TerrainData.NZ + z) * TerrainData.NY
-			for y in range(lo.y, hi.y):
-				var i := colbase + y
-				var m := mat[i]
-				if m == 0:
-					continue
-				# fully enclosed cells are the common case: one cheap test
-				if mat[i + 1] != 0 and mat[i - 1] != 0 and mat[i + TerrainData.DZ] != 0 and mat[i - TerrainData.DZ] != 0 \
-						and mat[i + TerrainData.DX] != 0 and mat[i - TerrainData.DX] != 0:
-					continue
-				var base := org + Vector3(x, y, z) * vs
-				var rnd := _hash3(x, y, z)
-				var c0 := pal[m]
-				var j := 1.0 + (rnd - 0.5) * (0.06 if m == TerrainData.SAND else 0.16)
-				var fuv := Vector2(float(m), rnd)
-				for f in 6:
-					var a := i + dn[f]
-					if mat[a] != 0:
-						continue
-					var sh: float = FACE_SHADE[f] * j
-					var c := Color(c0.r * sh, c0.g * sh, c0.b * sh)
-					var u := du[f]
-					var v := dv[f]
-					var s_um := 1 if mat[a - u] != 0 else 0
-					var s_up := 1 if mat[a + u] != 0 else 0
-					var s_vm := 1 if mat[a - v] != 0 else 0
-					var s_vp := 1 if mat[a + v] != 0 else 0
-					var c_mm := 1 if mat[a - u - v] != 0 else 0
-					var c_pm := 1 if mat[a + u - v] != 0 else 0
-					var c_pp := 1 if mat[a + u + v] != 0 else 0
-					var c_mp := 1 if mat[a - u + v] != 0 else 0
-					var ao0 := 0 if (s_um and s_vm) else 3 - (s_um + s_vm + c_mm)
-					var ao1 := 0 if (s_up and s_vm) else 3 - (s_up + s_vm + c_pm)
-					var ao2 := 0 if (s_up and s_vp) else 3 - (s_up + s_vp + c_pp)
-					var ao3 := 0 if (s_um and s_vp) else 3 - (s_um + s_vp + c_mp)
-					var cs: PackedVector3Array = corners[f]
-					var nrm: Vector3 = NORMALS[f]
-					for q in 4:
-						verts.append(base + cs[q])
-						norms.append(nrm)
-						uvs.append(fuv)
-						uv2s.append(CORNER_UV[q])
-					cols.append(Color(c.r, c.g, c.b, ao_curve[ao0]))
-					cols.append(Color(c.r, c.g, c.b, ao_curve[ao1]))
-					cols.append(Color(c.r, c.g, c.b, ao_curve[ao2]))
-					cols.append(Color(c.r, c.g, c.b, ao_curve[ao3]))
-					if ao0 + ao2 >= ao1 + ao3:
-						inds.append_array([nverts, nverts + 2, nverts + 1, nverts, nverts + 3, nverts + 2])
-					else:
-						inds.append_array([nverts, nverts + 3, nverts + 1, nverts + 1, nverts + 3, nverts + 2])
-					nverts += 4
-	if nverts == 0:
-		return []
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = norms
-	arrays[Mesh.ARRAY_COLOR] = cols
-	arrays[Mesh.ARRAY_TEX_UV] = uvs
-	arrays[Mesh.ARRAY_TEX_UV2] = uv2s
-	arrays[Mesh.ARRAY_INDEX] = inds
-	return arrays
+	var quads := 0
+	for f in 6:
+		var mk: PackedInt32Array = masks[f]
+		var ln: Vector3i = lens[f]
+		var lu := ln.y
+		var lv := ln.z
+		var na := _axis(NORMAL_I[f])
+		var ua := _axis(TAN_U[f])
+		var va := _axis(TAN_V[f])
+		var pos_dir: bool = NORMAL_I[f][na] > 0
+		var uu := Vector3(TAN_U[f]) * vs
+		var vv := Vector3(TAN_V[f]) * vs
+		var nrm: Vector3 = NORMALS[f]
+		for mi in lists[f]:
+			var key := mk[mi]
+			if key == 0:
+				continue
+			var v0: int = mi % lv
+			var u0: int = (mi / lv) % lu
+			var n0: int = mi / (lu * lv)
+			var w := 1
+			var h := 1
+			if key & NO_V == 0:
+				while v0 + h < lv and mk[mi + h] == key:
+					h += 1
+			if key & NO_U == 0:
+				var grow := true
+				while grow and u0 + w < lu:
+					var row: int = mi + w * lv
+					for j in h:
+						if mk[row + j] != key:
+							grow = false
+							break
+					if grow:
+						w += 1
+			for a in w:
+				for b in h:
+					mk[mi + a * lv + b] = 0
+			# cell coordinates of the start cell
+			var c := Vector3i.ZERO
+			c[na] = n0 + lo[na]
+			c[ua] = u0 + lo[ua]
+			c[va] = v0 + lo[va]
+			var p0 := org + Vector3(c) * vs
+			if pos_dir:
+				p0 += Vector3(NORMAL_I[f]) * vs
+			var U := uu * w
+			var V := vv * h
+			var q := [p0, p0 + U, p0 + U + V, p0 + V]
+			var a0 := (key >> 8) & 3
+			var a1 := (key >> 10) & 3
+			var a2 := (key >> 12) & 3
+			var a3 := (key >> 14) & 3
+			var flip := a0 + a2 < a1 + a3
+			var tri := [0, 3, 1, 1, 3, 2] if flip else [0, 2, 1, 0, 3, 2]
+			for t in tri:
+				faces.append(q[t])
+			quads += 1
+			var top_y := maxf(maxf(q[0].y, q[1].y), maxf(q[2].y, q[3].y))
+			if top_y < ABYSS:
+				continue
+			var m := key & 255
+			var sh: float = FACE_SHADE[f]
+			var c0 := pal[m]
+			var col := Color(c0.r * sh, c0.g * sh, c0.b * sh)
+			var aos := [a0, a1, a2, a3]
+			for t in 4:
+				verts.append(q[t])
+				norms.append(nrm)
+				uvs.append(Vector2(float(m), 0.0))
+				cols.append(Color(col.r, col.g, col.b, ao_curve[aos[t]]))
+			for t in tri:
+				inds.append(nverts + t)
+			nverts += 4
+	var render := []
+	if nverts > 0:
+		render.resize(Mesh.ARRAY_MAX)
+		render[Mesh.ARRAY_VERTEX] = verts
+		render[Mesh.ARRAY_NORMAL] = norms
+		render[Mesh.ARRAY_COLOR] = cols
+		render[Mesh.ARRAY_TEX_UV] = uvs
+		render[Mesh.ARRAY_INDEX] = inds
+	return {"render": render, "faces": faces, "quads": quads, "raw_faces": raw}

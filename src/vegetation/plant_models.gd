@@ -45,8 +45,14 @@ static func build(kind: String, variant: int) -> Dictionary:
 	return {}
 
 
+## LOD0 at full resolution plus coarser LODs (voxels 2x and 4x larger).
 static func _done(s: Sculpt, info: Dictionary) -> Dictionary:
-	return {"arrays": s.arrays(0.05), "info": info}
+	var lods := [s.arrays()]
+	var g := s.g
+	for i in 3:
+		g = VoxelMesher.downsample(g, 2)
+		lods.append(VoxelMesher.build_arrays(g))
+	return {"arrays": lods[0], "lods": lods, "info": info, "voxel": s.vs}
 
 
 # ------------------------------------------------------------ palm
@@ -133,8 +139,8 @@ static func _tamanu(seed_v: int, variant: int) -> Dictionary:
 		var out := rng.randf_range(1.6, 2.8)
 		var tip := Vector3(cos(a) * out, h * rng.randf_range(0.72, 0.9), sin(a) * out)
 		s.line(fork, tip, 0.17, RIGID, bark, 0.1)
-		s.ball(tip + Vector3(0, 0.6, 0), Vector3(rng.randf_range(1.6, 2.3), rng.randf_range(1.0, 1.4), rng.randf_range(1.6, 2.3)), LEAF, leaf_a, 0.12, 0.3, leaf_b)
-	s.ball(Vector3(fork.x, h + 0.4, fork.z), Vector3(2.4, 1.3, 2.4), LEAF, leaf_b, 0.12, 0.3, leaf_a)
+		s.ball(tip + Vector3(0, 0.6, 0), Vector3(rng.randf_range(1.6, 2.3), rng.randf_range(1.0, 1.4), rng.randf_range(1.6, 2.3)), LEAF, leaf_a, 0.12, 0.0, leaf_b)
+	s.ball(Vector3(fork.x, h + 0.4, fork.z), Vector3(2.4, 1.3, 2.4), LEAF, leaf_b, 0.12, 0.0, leaf_a)
 	return _done(s, {"height": h})
 
 

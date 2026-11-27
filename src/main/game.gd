@@ -4,6 +4,7 @@ extends Node3D
 ## explicit references (no autoloads). Checkpoint A: the game starts here
 ## directly (no main menu); keys 1 / 2 / 3 switch the weather, Esc pauses
 ## (Esc again quits), F11 toggles fullscreen, N toggles fly mode.
+## Performance diagnostics: F3..F8 (see PerfDiagnostics).
 
 signal ready_to_play
 
@@ -16,12 +17,17 @@ var wreckage: Wreckage
 var companion: Companion
 var player: Player
 var overlay: GameOverlay
+var diagnostics: PerfDiagnostics
 var loaded := false
 ## Tools (screenshots, smoke tests) set this to skip the staged wake-up.
 var skip_intro := false
+## Anti-aliasing, chosen once at startup (--aa=off|fxaa|msaa4|msaa8).
+## (MSAA 2x is not offered: in testing it broke the ocean's depth read.)
+var aa_mode := "msaa4"
 
 
 func _ready() -> void:
+	var aa_changed := _apply_launch_options()
 	overlay = GameOverlay.new()
 	add_child(overlay)
 	weather = WeatherState.new()
@@ -35,6 +41,9 @@ func _ready() -> void:
 	terrain.name = "Terrain"
 	add_child(terrain)
 	terrain.progress.connect(overlay.set_progress)
+	if aa_changed:
+		await get_tree().process_frame
+		await get_tree().process_frame
 	await terrain.build()
 	overlay.set_progress(0.92, "Palms and shrubs...")
 	await get_tree().process_frame
@@ -57,6 +66,10 @@ func _ready() -> void:
 	_spawn_player()
 	overlay.hide_loading()
 	loaded = true
+	diagnostics = PerfDiagnostics.new()
+	diagnostics.name = "PerfDiagnostics"
+	add_child(diagnostics)
+	diagnostics.setup(self)
 	if not skip_intro:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		player.start_intro(Vector3(0.05, 0, 1), companion.global_position + Vector3(0, 0.6, 0), overlay.fade)
@@ -64,6 +77,27 @@ func _ready() -> void:
 	else:
 		overlay.fade.color.a = 0.0
 	ready_to_play.emit()
+
+
+## Settings that must not change while the world exists (see SkyAndLight).
+## Only touches the viewport when the value differs from the project
+## default; returns true if it did (then one frame must render before the
+## ocean is created, or its depth-texture read breaks).
+func _apply_launch_options() -> bool:
+	for a in OS.get_cmdline_user_args() + OS.get_cmdline_args():
+		if a.begins_with("--aa="):
+			aa_mode = a.trim_prefix("--aa=")
+	var vp := get_viewport()
+	var ssaa := Viewport.SCREEN_SPACE_AA_FXAA if aa_mode == "fxaa" else Viewport.SCREEN_SPACE_AA_DISABLED
+	var msaa: int = {"msaa4": Viewport.MSAA_4X, "msaa8": Viewport.MSAA_8X}.get(aa_mode, Viewport.MSAA_DISABLED)
+	var changed := false
+	if vp.screen_space_aa != ssaa:
+		vp.screen_space_aa = ssaa
+		changed = true
+	if vp.msaa_3d != msaa:
+		vp.msaa_3d = msaa
+		changed = true
+	return changed
 
 
 func _spawn_player() -> void:

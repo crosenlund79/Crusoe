@@ -5,7 +5,7 @@ extends Node3D
 ## Reads the shared WeatherState through global shader uniforms. Also the
 ## CPU-side water height (OceanWaves) for swimming and floating objects.
 
-const N := 200
+const N := 128
 const S0 := 0.55
 const EDGE := 12000.0
 

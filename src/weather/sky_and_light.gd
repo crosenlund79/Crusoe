@@ -52,17 +52,12 @@ func setup(w: WeatherState) -> void:
 	sun = DirectionalLight3D.new()
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 220.0
+	sun.directional_shadow_max_distance = 150.0
 	sun.shadow_blur = 1.2
 	sun.light_angular_distance = 0.6
 	add_child(sun)
 	_make_rain()
 	_apply(0.0)
-
-
-func apply_quality(shadows: bool, ssao: bool) -> void:
-	sun.shadow_enabled = shadows
-	env.ssao_enabled = ssao
 
 
 ## Direction towards the sun for an hour of the day (east at dawn, high and a
@@ -77,7 +72,7 @@ static func sun_direction(hour: float) -> Vector3:
 
 func _make_rain() -> void:
 	rain = GPUParticles3D.new()
-	rain.amount = 9000
+	rain.amount = 5000
 	rain.lifetime = 1.1
 	rain.preprocess = 1.0
 	rain.visibility_aabb = AABB(Vector3(-30, -30, -30), Vector3(60, 60, 60))
@@ -134,23 +129,94 @@ func _lightning(delta: float) -> void:
 
 
 func _apply(_delta: float) -> void:
+	# Only push values that changed noticeably: environment / sky updates are
+	# not free (sky parameters re-trigger radiance map updates).
 	var d := sun_direction(weather.time_of_day)
 	var night := d.y < -0.02
 	var light_dir := d if not night else (Vector3(-d.x, -d.y, -d.z) * 0.6 + Vector3(0, 0.4, 0)).normalized()
-	sun.transform = Transform3D(Basis.looking_at(-light_dir, Vector3.FORWARD if absf(light_dir.y) > 0.98 else Vector3.UP), Vector3.ZERO)
 	var day := smoothstep(-0.08, 0.3, d.y)
 	var gold := 1.0 - smoothstep(0.05, 0.45, d.y)
 	var s := weather.storm
-	sun.light_color = Color(1.0, 0.97, 0.9).lerp(Color(1.0, 0.68, 0.42), gold * day).lerp(Color(0.6, 0.7, 0.95), 1.0 if night else 0.0)
-	sun.light_energy = (1.25 * day * (1.0 - 0.8 * s) if not night else 0.08) + _flash * 1.6
-	sun.shadow_opacity = 1.0 - 0.6 * s
-	env.ambient_light_energy = lerpf(0.25, 1.0, day) * (1.0 - 0.35 * s) + _flash * 0.8
-	env.background_energy_multiplier = lerpf(0.35, 1.0, day) * (1.0 - 0.3 * s)
-	sky_mat.set_shader_parameter("cloud_cover", weather.clouds)
-	sky_mat.set_shader_parameter("flash", _flash)
+	if _changed("sun_dir", light_dir, 0.0005):
+		sun.transform = Transform3D(Basis.looking_at(-light_dir, Vector3.FORWARD if absf(light_dir.y) > 0.98 else Vector3.UP), Vector3.ZERO)
+		RenderingServer.global_shader_parameter_set("sun_dir", d)
+	var lc := Color(1.0, 0.97, 0.9).lerp(Color(1.0, 0.68, 0.42), gold * day).lerp(Color(0.6, 0.7, 0.95), 1.0 if night else 0.0)
+	if _changed("sun_col", lc, 0.004):
+		sun.light_color = lc
+	var le := (1.25 * day * (1.0 - 0.8 * s) if not night else 0.08) + _flash * 1.6
+	if _changed("sun_e", le, 0.004):
+		sun.light_energy = le
+	if _changed("shadow_op", 1.0 - 0.6 * s, 0.01):
+		sun.shadow_opacity = 1.0 - 0.6 * s
+	var amb := lerpf(0.25, 1.0, day) * (1.0 - 0.35 * s) + _flash * 0.8
+	if _changed("amb", amb, 0.004):
+		env.ambient_light_energy = amb
+	var bg := lerpf(0.35, 1.0, day) * (1.0 - 0.3 * s)
+	if _changed("bg", bg, 0.004):
+		env.background_energy_multiplier = bg
+	if _changed("clouds", weather.clouds, 0.004):
+		sky_mat.set_shader_parameter("cloud_cover", weather.clouds)
+	if _changed("flash", _flash, 0.01):
+		sky_mat.set_shader_parameter("flash", _flash)
 	var fog_day := Color(0.68, 0.82, 0.92).lerp(Color(0.95, 0.72, 0.55), gold * day * 0.6)
 	var fog_c := fog_day.lerp(Color(0.05, 0.07, 0.12), 1.0 - day).lerp(Color(0.35, 0.39, 0.41) * (0.3 + 0.7 * day), s)
-	env.fog_light_color = fog_c
-	env.fog_density = 0.0005 + 0.0045 * s + 0.007 * weather.rain
-	env.fog_sky_affect = 0.12 + 0.6 * s
-	RenderingServer.global_shader_parameter_set("sun_dir", d)
+	if _changed("fog_c", fog_c, 0.004):
+		env.fog_light_color = fog_c
+	var fd := 0.0005 + 0.0045 * s + 0.007 * weather.rain
+	if _changed("fog_d", fd, 0.00002):
+		env.fog_density = fd
+	if _changed("fog_sky", 0.12 + 0.6 * s, 0.005):
+		env.fog_sky_affect = 0.12 + 0.6 * s
+
+
+var _last := {}
+
+
+func _changed(key: String, v: Variant, eps: float) -> bool:
+	var old: Variant = _last.get(key)
+	var diff := INF
+	if old != null:
+		if v is float:
+			diff = absf(v - old)
+		elif v is Vector3:
+			diff = (v - old).length()
+		elif v is Color:
+			diff = absf(v.r - old.r) + absf(v.g - old.g) + absf(v.b - old.b)
+	if diff < eps:
+		return false
+	_last[key] = v
+	return true
+
+
+## Quality presets (F4). Only settings that are safe to change while the
+## game runs: shadows (on, cascades, distance), SSAO and glow. Anti-aliasing
+## and the shadow atlas size are chosen at startup (Game: --aa=...), because
+## changing them while the ocean exists broke its depth-texture read in
+## testing (the water turned opaque); MSAA 2x broke it as well.
+const QUALITY := ["Low", "Medium", "High", "Ultra"]
+
+
+func apply_quality(level: int) -> void:
+	match level:
+		0:
+			sun.shadow_enabled = false
+			env.ssao_enabled = false
+			env.glow_enabled = false
+		1:
+			sun.shadow_enabled = true
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			sun.directional_shadow_max_distance = 90.0
+			env.ssao_enabled = false
+			env.glow_enabled = true
+		2:
+			sun.shadow_enabled = true
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun.directional_shadow_max_distance = 150.0
+			env.ssao_enabled = true
+			env.glow_enabled = true
+		3:
+			sun.shadow_enabled = true
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun.directional_shadow_max_distance = 220.0
+			env.ssao_enabled = true
+			env.glow_enabled = true

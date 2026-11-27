@@ -3,7 +3,8 @@
 // out with distance) with tropical additions: large-scale colour variation
 // per material, a fine "micro voxel" speckle on faces, wet sand at the
 // waterline and animated caustics on everything under the sea.
-// UV.x = material id (TerrainData), UV.y = per-voxel random, UV2 = face corner.
+// UV.x = material id (TerrainData). Faces are greedy-merged quads, so the
+// per-voxel random, colour jitter and bevel are derived from world position.
 shader_type spatial;
 render_mode depth_draw_opaque, cull_back, specular_schlick_ggx;
 
@@ -60,12 +61,14 @@ void vertex() {
 
 void fragment() {
 	int m = int(UV.x + 0.5);
-	float rnd = UV.y;
 	vec3 c = to_linear(COLOR.rgb);
 	vec3 n = normalize(w_nrm);
 	bool top = n.y > 0.5;
 	// voxel cell this fragment belongs to
 	vec3 cell = floor((w_pos - n * 0.25 * voxel) / voxel);
+	float rnd = hash13(cell + 0.37);
+	// per-voxel brightness jitter (was baked per vertex before greedy meshing)
+	c *= 1.0 + (rnd - 0.5) * (m == 1 ? 0.06 : 0.16);
 	float macro = vnoise(w_pos.xz / 23.0) * 0.65 + vnoise(w_pos.xz / 7.0) * 0.35;
 	float rough = 0.9;
 	if (m == 2) { // grass: lush to sun-dried, sides slightly darker
@@ -108,9 +111,13 @@ void fragment() {
 		c *= 1.0 + k * 1.4 * fade;
 	}
 	// bevel: each voxel reads as a block up close
-	vec2 e2 = min(UV2, 1.0 - UV2);
+	// position inside the voxel face, from world position
+	vec3 lp = fract(w_pos / voxel);
+	vec3 an = abs(n);
+	vec2 fc = an.x > 0.5 ? lp.yz : (an.y > 0.5 ? lp.xz : lp.xy);
+	vec2 e2 = min(fc, 1.0 - fc);
 	float edge = min(e2.x, e2.y);
-	float px = length(fwidth(UV2));
+	float px = length(fwidth(w_pos)) / voxel;
 	float show = 1.0 - smoothstep(0.08, 0.35, px);
 	// flat ground (sand, grass tops) reads as tiles with a full bevel: soften it
 	if (top && (m == 1 || m == 2 || m == 11)) show *= 0.25;

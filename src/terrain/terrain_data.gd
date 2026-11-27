@@ -2,31 +2,35 @@ class_name TerrainData
 extends RefCounted
 ## The island as an editable voxel volume (pure data, no nodes).
 ##
-## One dense byte per cell (material id, 0 = air), column-major:
-##   index = (x * NZ + z) * NY + y
-## so a vertical column is contiguous (fast generation) and neighbour offsets
-## are constants (DY = 1, DZ = NY, DX = NZ * NY) for the mesher.
-## Cell (x, y, z) covers world [ORIGIN + (x, y, z) * VS, ... + VS).
-## Sea level (world y = 0) is the bottom of cell row SEA_Y.
+## Storage is chunk-major: one byte (material id, 0 = air) per cell in a
+## single PackedByteArray, 32^3 cells per chunk, chunks ordered
+## (cx * CZ + cz) * CY + cy and cells inside a chunk (lx * 32 + lz) * 32 + ly.
+## So a chunk is one contiguous 32 KB block (cheap to snapshot, diff, save or
+## send over the network) and a chunk column is contiguous too.
 ##
-## Designed for later excavation / building: set_m() marks the touched chunk
-## (and neighbours on a border) dirty; the Terrain node re-meshes and
-## re-collides dirty chunks. The outermost cells of the volume are never
-## meshed, so the mesher reads neighbours without bounds checks.
+## Meshing never reads the live array from worker threads during play:
+## snapshot() copies a chunk plus a one-cell border into a padded 34^3 array
+## on the main thread, and the worker meshes that copy. Edits (set_m) mark
+## the touched chunks dirty; Terrain re-meshes them asynchronously.
+## Cell (x, y, z) covers world [ORIGIN + (x, y, z) * VS, ... + VS); sea level
+## (world y = 0) is the bottom of cell row SEA_Y.
 
 const VS := 0.5
 const NX := 704
 const NZ := 704
-const NY := 132
+const NY := 160
 const SEA_Y := 24
 const CHUNK := 32
-const DY := 1
-const DZ := NY
-const DX := NZ * NY
+const CS3 := CHUNK * CHUNK * CHUNK
 const ORIGIN := Vector3(-NX * VS * 0.5, -SEA_Y * VS, -NZ * VS * 0.5)
-const CX := (NX + CHUNK - 1) / CHUNK
-const CZ := (NZ + CHUNK - 1) / CHUNK
-const CY := (NY + CHUNK - 1) / CHUNK
+const CX := NX / CHUNK
+const CZ := NZ / CHUNK
+const CY := NY / CHUNK
+const PAD := CHUNK + 2
+## Strides inside a padded snapshot (x major, then z, then y).
+const PDY := 1
+const PDZ := PAD
+const PDX := PAD * PAD
 
 ## Material ids.
 const AIR := 0
@@ -69,10 +73,16 @@ var surface := PackedByteArray()
 var full_chunks := {}
 ## Chunks changed since the last rebuild (Vector3i).
 var dirty := {}
+## Number of cell edits since generation (for diagnostics / persistence).
+var edits := 0
 
 
 static func idx(x: int, y: int, z: int) -> int:
-	return (x * NZ + z) * NY + y
+	return ((((x >> 5) * CZ + (z >> 5)) * CY + (y >> 5)) << 15) + ((((x & 31) << 5) + (z & 31)) << 5) + (y & 31)
+
+
+static func chunk_index(k: Vector3i) -> int:
+	return (k.x * CZ + k.z) * CY + k.y
 
 
 static func inside(x: int, y: int, z: int) -> bool:
@@ -82,27 +92,59 @@ static func inside(x: int, y: int, z: int) -> bool:
 func get_m(x: int, y: int, z: int) -> int:
 	if x < 0 or y < 0 or z < 0 or x >= NX or y >= NY or z >= NZ:
 		return AIR
-	return mat[(x * NZ + z) * NY + y]
+	return mat[idx(x, y, z)]
 
 
 ## Edit one cell. Keeps tops / dirty / full_chunks in step.
 func set_m(x: int, y: int, z: int, m: int) -> void:
 	if not inside(x, y, z):
 		return
-	mat[(x * NZ + z) * NY + y] = m
+	mat[idx(x, y, z)] = m
+	edits += 1
 	var c := x * NZ + z
 	if m != AIR and y > tops[c]:
 		tops[c] = y
-	var k := Vector3i(x / CHUNK, y / CHUNK, z / CHUNK)
+	var k := Vector3i(x >> 5, y >> 5, z >> 5)
 	full_chunks[k] = true
 	dirty[k] = true
-	# AO and faces reach one cell into neighbouring chunks
-	for d in [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]:
-		var n: Vector3i = Vector3i(x, y, z) + d
-		var kn := Vector3i(n.x / CHUNK, n.y / CHUNK, n.z / CHUNK)
-		if kn != k:
-			full_chunks[kn] = true
-			dirty[kn] = true
+	# faces and AO reach one cell into neighbouring chunks
+	var lx := x & 31
+	var ly := y & 31
+	var lz := z & 31
+	for dx in ([-1, 0] if lx == 0 else ([0, 1] if lx == 31 else [0])):
+		for dy in ([-1, 0] if ly == 0 else ([0, 1] if ly == 31 else [0])):
+			for dz in ([-1, 0] if lz == 0 else ([0, 1] if lz == 31 else [0])):
+				var kn := k + Vector3i(dx, dy, dz)
+				if kn.x >= 0 and kn.y >= 0 and kn.z >= 0 and kn.x < CX and kn.y < CY and kn.z < CZ:
+					full_chunks[kn] = true
+					dirty[kn] = true
+
+
+## The chunk plus a one-cell border as a padded PAD^3 array (x, z, y order).
+## Cells outside the volume read as air. Main-thread or read-only use.
+func snapshot(k: Vector3i) -> PackedByteArray:
+	var out := PackedByteArray()
+	var empty := PackedByteArray()
+	empty.resize(PAD)
+	var x0 := k.x * CHUNK - 1
+	var y0 := k.y * CHUNK - 1
+	var z0 := k.z * CHUNK - 1
+	var has_below := y0 >= 0
+	var has_above := y0 + PAD - 1 < NY
+	for px in PAD:
+		var x := x0 + px
+		for pz in PAD:
+			var z := z0 + pz
+			if x < 0 or x >= NX or z < 0 or z >= NZ:
+				out.append_array(empty)
+				continue
+			# built column by column, in snapshot order; the middle 32 cells
+			# of a column are contiguous in the chunk
+			out.append(mat[idx(x, y0, z)] if has_below else 0)
+			var a := idx(x, k.y * CHUNK, z)
+			out.append_array(mat.slice(a, a + CHUNK))
+			out.append(mat[idx(x, y0 + PAD - 1, z)] if has_above else 0)
+	return out
 
 
 static func cell_min(x: int, y: int, z: int) -> Vector3:
@@ -120,8 +162,7 @@ func ground_y(wx: float, wz: float) -> float:
 	if c.x < 0 or c.z < 0 or c.x >= NX or c.z >= NZ:
 		return ORIGIN.y
 	var t := tops[c.x * NZ + c.z]
-	var base := (c.x * NZ + c.z) * NY
-	while t > 0 and mat[base + t] == AIR:
+	while t > 0 and mat[idx(c.x, t, c.z)] == AIR:
 		t -= 1
 	return ORIGIN.y + (t + 1) * VS
 

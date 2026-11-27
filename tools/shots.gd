@@ -21,6 +21,14 @@ func _run() -> void:
 	game.skip_intro = true
 	root.add_child(game)
 	await game.ready_to_play
+	if "--hide-ocean" in OS.get_cmdline_user_args():
+		game.ocean.visible = false
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--quality="):
+			game.diagnostics.quality = int(a.trim_prefix("--quality="))
+			game.sky.apply_quality(game.diagnostics.quality)
+	if "--no-veg" in OS.get_cmdline_user_args():
+		game.vegetation.visible = false
 	var w: WeatherState = game.weather
 	w.set_preset({"calm": 0, "windy": 1, "storm": 2}[wx], true)
 	if args.size() > 3:
@@ -61,6 +69,8 @@ func _pose(v: String, f: Dictionary) -> Array:
 		"cave":
 			var c: Vector3 = f["cave"]
 			return [c + Vector3(-9, 3, 9), c + Vector3(0, 2, 0)]
+		"coast":
+			return [s + Vector3(-14, 2.2, 6), s + Vector3(-90, 4, -10)]
 		"lagoon":
 			return [s + Vector3(-30, 3, 30), s + Vector3(20, -1, 50)]
 		"companion":

@@ -68,6 +68,7 @@ jobs:
           test -s build/windows/Crusoe.exe
           mkdir -p build/windows/custom/graphics build/windows/custom/audio
           cp tools/windows/README.txt build/windows/README.txt
+          cp tools/windows/*.bat build/windows/
           ls -la build/windows
 
       - name: Upload the build

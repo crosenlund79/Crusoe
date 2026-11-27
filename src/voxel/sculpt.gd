@@ -1,7 +1,9 @@
 class_name Sculpt
 extends RefCounted
 ## Tiny helper for building voxel models in metres on a VoxelGrid: balls,
-## lines and boxes with colour jitter. The model's base origin (0, 0, 0) sits
+## lines and boxes. (Per-voxel brightness jitter is applied by the shader so
+## the greedy mesher can merge faces; the `jit` arguments are kept for the
+## builders' readability and ignored.) The model's base origin (0, 0, 0) sits
 ## at `origin` metres from the grid's minimum corner. Thread-safe (no nodes).
 
 var g: VoxelGrid
@@ -51,7 +53,7 @@ func ball(center: Vector3, r: Vector3, m: int, c: Color, jit := 0.08, holes := 0
 				var col := c
 				if c2.r >= 0.0 and rng.randf() < 0.5:
 					col = c2
-				g.set_v(x, y, z, m, col.lightened(rng.randf() * jit) if rng.randf() < 0.5 else col.darkened(rng.randf() * jit))
+				g.set_v(x, y, z, m, col)
 
 
 ## Line of voxels with radius r (0 = single voxel thick).
@@ -61,7 +63,7 @@ func line(a: Vector3, b: Vector3, r: float, m: int, c: Color, jit := 0.06) -> vo
 	for i in steps + 1:
 		var p := a.lerp(b, float(i) / steps)
 		if r <= vs * 0.5:
-			put(p, m, c.darkened(rng.randf() * jit))
+			put(p, m, c)
 		else:
 			ball(p, Vector3.ONE * r, m, c, jit)
 
@@ -72,8 +74,8 @@ func box(a: Vector3, b: Vector3, m: int, c: Color, jit := 0.05) -> void:
 	for x in range(mini(ca.x, cb.x), maxi(ca.x, cb.x) + 1):
 		for y in range(mini(ca.y, cb.y), maxi(ca.y, cb.y) + 1):
 			for z in range(mini(ca.z, cb.z), maxi(ca.z, cb.z) + 1):
-				g.set_v(x, y, z, m, c.darkened(rng.randf() * jit))
+				g.set_v(x, y, z, m, c)
 
 
-func arrays(jitter := 0.05) -> Array:
-	return VoxelMesher.build_arrays(g, Vector3.ZERO, jitter)
+func arrays(_jitter := 0.05) -> Array:
+	return VoxelMesher.build_arrays(g, Vector3.ZERO)

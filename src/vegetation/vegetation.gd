@@ -1,9 +1,14 @@
 class_name Vegetation
 extends Node3D
-## Places and owns the island's plants: trees (palms, tamanu, pandanus) as
-## individual nodes with trunk collision; shrubs, flowers, ferns and grass
-## as MultiMesh tiles with visibility ranges; small pickups (stones, fallen
-## coconuts, driftwood) as nodes. Handles the tangible interactions: hitting
+## Places and owns the island's plants and small pickups.
+##
+## Rendering (performance pass): everything is drawn from MultiMesh tiles
+## (24 m squares). Each model exists in up to four voxel LODs (full, and
+## voxels 2x, 4x, 8x larger); every tile holds one MultiMeshInstance3D per
+## kind / variant / LOD with an engine visibility range, so LOD switching and
+## culling cost no script time and small tiles keep shadow cascades tight.
+## Near trees draw full detail without casting shadows; a shadow-only copy of
+## their LOD1 casts instead. Trees keep a cylinder collider each. Handles the tangible interactions: hitting
 ## trees (shake, falling leaves, chips, the odd coconut) and harvesting
 ## plants / picking things up (removed with a little burst).
 ##
@@ -14,12 +19,25 @@ signal tree_hit(kind: String, at: Vector3)
 signal harvested(kind: String, at: Vector3)
 
 const LAYER_TREES := 2
-const TILE := 32.0
+const TILE := 24.0
 const BIN := 4.0
 
 const VARIANTS := {
-	"palm": 6, "tamanu": 3, "pandanus": 2, "shrub": 3, "hibiscus": 2, "tiare": 2,
-	"fern": 2, "grass": 3, "stone": 3, "coconut": 1, "driftwood": 2,
+	"palm": 4, "tamanu": 2, "pandanus": 2, "shrub": 2, "hibiscus": 1, "tiare": 1,
+	"fern": 1, "grass": 2, "stone": 2, "coconut": 1, "driftwood": 1,
+}
+## Per kind, per LOD: [range begin, range end, shadow] (shadow: 0 off, 1 on,
+## 2 off but a shadow-only LOD1 proxy casts instead).
+const LODS := {
+	"palm": [[0, 26, 2], [26, 65, 1], [65, 150, 1], [150, 1200, 0]],
+	"tamanu": [[0, 26, 2], [26, 65, 1], [65, 150, 1], [150, 1200, 0]],
+	"pandanus": [[0, 24, 2], [24, 60, 1], [60, 150, 0]],
+	"shrub": [[0, 24, 1], [24, 70, 1], [70, 170, 0]],
+	"hibiscus": [[0, 24, 1], [24, 70, 1], [70, 170, 0]],
+	"tiare": [[0, 24, 1], [24, 70, 1], [70, 170, 0]],
+	"fern": [[0, 22, 0], [22, 55, 0]],
+	"grass": [[0, 18, 0], [18, 45, 0]],
+	"stone": [[0, 45, 0]], "coconut": [[0, 45, 0]], "driftwood": [[0, 50, 0]],
 }
 const TREE_KINDS := ["palm", "tamanu", "pandanus"]
 const TILED_KINDS := ["shrub", "hibiscus", "tiare", "fern", "grass"]
@@ -30,7 +48,6 @@ const SWAY := {
 	"fern": [0.08, 0.03, 0.0], "grass": [0.25, 0.015, 0.0],
 }
 ## Visibility range (m) for tiled kinds.
-const RANGE := {"shrub": 140.0, "hibiscus": 140.0, "tiare": 140.0, "fern": 75.0, "grass": 60.0}
 const NAMES := {
 	"palm": "Coconut palm", "tamanu": "Tamanu tree", "pandanus": "Pandanus", "shrub": "Shrub",
 	"hibiscus": "Hibiscus", "tiare": "Tiare", "fern": "Fern", "grass": "Tall grass", "stone": "Stone",
@@ -45,14 +62,18 @@ const YIELD := {
 
 var data: TerrainData
 var features: Dictionary
-var meshes := {}       # kind -> Array[ArrayMesh]
+var meshes := {}       # kind -> Array (per variant) of Array[ArrayMesh] (per LOD)
 var infos := {}        # kind -> Array[Dictionary]
 var materials := {}    # kind -> ShaderMaterial
-var trees := []        # {kind, pos, node, body, hits, wood, coconuts}
-var items := []        # {kind, pos, xform, mmi, idx, node, alive}
+var trees := []        # {kind, pos, body, hits, wood, coconuts, tile, idx}
+var items := []        # {kind, pos, xform, tile, idx, node, alive}
 var _bins := {}        # Vector2i -> PackedInt32Array (item ids)
 var _tree_bins := {}   # Vector2i -> PackedInt32Array (tree ids)
-var _tiles := {}       # "kind:variant:tx:tz" -> {"mmi", "xforms": Array}
+var _tiles := {}       # "kind:variant:tx:tz" -> {"kind", "variant", "xforms", "mmis": Array}
+var _committed := false
+var _ghosts := {}      # tree id -> MeshInstance3D standing in while it shakes
+## Diagnostics.
+var stats := {"tiles": 0, "multimeshes": 0, "instances": 0}
 var _rng := RandomNumberGenerator.new()
 var _shaking := {}     # tree id -> remaining time
 var _coast: PackedFloat32Array
@@ -92,15 +113,19 @@ func _build_models() -> void:
 		infos[kind] = []
 	for j in jobs:
 		var r: Dictionary = j["r"]
-		var mesh := ArrayMesh.new()
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, r["arrays"])
 		var mat: ShaderMaterial = materials[j["kind"]]
 		if j["kind"] == "palm":
 			# fronds flap around their own crown
 			mat = mat.duplicate()
 			mat.set_shader_parameter("axis_top", r["info"]["crown"])
-		mesh.surface_set_material(0, mat)
-		meshes[j["kind"]].append(mesh)
+		var lods := []
+		for a in r["lods"]:
+			var mesh := ArrayMesh.new()
+			if not a.is_empty():
+				mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+				mesh.surface_set_material(0, mat)
+			lods.append(mesh)
+		meshes[j["kind"]].append(lods)
 		infos[j["kind"]].append(r["info"])
 	print("Vegetation: %d models in %d ms" % [jobs.size(), Time.get_ticks_msec() - t0])
 
@@ -149,7 +174,7 @@ func _place() -> void:
 	# a few hand-placed palms framing the opening view
 	for off in [Vector3(-9, 0, -3), Vector3(-12, 0, 4), Vector3(8.5, 0, -6), Vector3(13, 0, 1), Vector3(-4, 0, -12)]:
 		var p := _ground(start.x + off.x, start.z + off.z)
-		_add_tree("palm", p, -atan2(off.z + 8.0, off.x) + _rng.randf_range(-0.3, 0.3), _rng.randi_range(0, 5))
+		_add_tree("palm", p, -atan2(off.z + 8.0, off.x) + _rng.randf_range(-0.3, 0.3), _rng.randi_range(0, VARIANTS["palm"] - 1))
 	var tries := 0
 	var counts := {"palm": 0, "tamanu": 0, "pandanus": 0}
 	while tries < 40000 and (counts["palm"] < 260 or counts["tamanu"] < 130 or counts["pandanus"] < 50):
@@ -235,7 +260,7 @@ func _place() -> void:
 		var a := _rng.randf() * TAU
 		var p := _ground(start.x + cos(a) * _rng.randf_range(9, 16), start.z - absf(sin(a)) * _rng.randf_range(4, 12))
 		if data.height_at(p.x, p.z) > 0.8:
-			_add_item("grass", p, _rng.randf() * TAU, _rng.randi_range(0, 2), 1.0)
+			_add_item("grass", p, _rng.randf() * TAU, _rng.randi_range(0, VARIANTS["grass"] - 1), 1.0)
 	_place_pickups()
 	print("Vegetation: %d trees, %d items" % [trees.size(), items.size()])
 
@@ -244,7 +269,7 @@ func _place_pickups() -> void:
 	var start: Vector3 = features["start"]
 	# a few right by the start, so the first minute has something to do
 	for off in [Vector3(2.5, 0, -1.5), Vector3(-3.0, 0, 1.0), Vector3(4.5, 0, 2.5)]:
-		_add_item("stone", _ground(start.x + off.x, start.z + off.z), _rng.randf() * TAU, _rng.randi_range(0, 2), 1.0)
+		_add_item("stone", _ground(start.x + off.x, start.z + off.z), _rng.randf() * TAU, _rng.randi_range(0, VARIANTS["stone"] - 1), 1.0)
 	_add_item("driftwood", _ground(start.x - 5.0, start.z + 3.5), 0.7, 0, 1.0)
 	var placed := {"stone": 0, "driftwood": 0, "coconut": 0}
 	var tries := 0
@@ -259,10 +284,10 @@ func _place_pickups() -> void:
 			continue
 		var p := _ground(x, z)
 		if s > -12.0 and s < -1.0 and m == TerrainData.SAND and placed["driftwood"] < 40 and _rng.randf() < 0.4:
-			_add_item("driftwood", p, _rng.randf() * TAU, _rng.randi_range(0, 1), 1.0)
+			_add_item("driftwood", p, _rng.randf() * TAU, _rng.randi_range(0, VARIANTS["driftwood"] - 1), 1.0)
 			placed["driftwood"] += 1
 		elif placed["stone"] < 90 and (m == TerrainData.ROCK or m == TerrainData.GRAVEL or (m == TerrainData.SAND and _rng.randf() < 0.3) or (m == TerrainData.GRASS and _rng.randf() < 0.08)):
-			_add_item("stone", p, _rng.randf() * TAU, _rng.randi_range(0, 2), _rng.randf_range(0.9, 1.3))
+			_add_item("stone", p, _rng.randf() * TAU, _rng.randi_range(0, VARIANTS["stone"] - 1), _rng.randf_range(0.9, 1.3))
 			placed["stone"] += 1
 	# fallen coconuts under palms
 	for t in trees:
@@ -281,9 +306,6 @@ func _add_tree(kind: String, p: Vector3, yaw: float, variant: int) -> void:
 	body.position = p + Vector3(0, -0.08, 0)
 	body.rotation.y = yaw
 	body.set_meta("tree", id)
-	var mi := MeshInstance3D.new()
-	mi.mesh = meshes[kind][variant]
-	body.add_child(mi)
 	var cs := CollisionShape3D.new()
 	var cyl := CylinderShape3D.new()
 	cyl.radius = {"palm": 0.3, "tamanu": 0.45, "pandanus": 0.55}[kind]
@@ -293,8 +315,11 @@ func _add_tree(kind: String, p: Vector3, yaw: float, variant: int) -> void:
 	body.add_child(cs)
 	add_child(body)
 	var info: Dictionary = infos[kind][variant]
-	trees.append({"kind": kind, "pos": p, "node": mi, "body": body, "hits": 0, "wood": 4,
-		"coconuts": 3 if kind == "palm" else 0, "variant": variant, "info": info, "yaw": yaw})
+	var xf := Transform3D(Basis(Vector3.UP, yaw), p + Vector3(0, -0.08, 0))
+	var slot := _tile_add(kind, variant, xf)
+	trees.append({"kind": kind, "pos": p, "body": body, "hits": 0, "wood": 4, "xform": xf,
+		"coconuts": 3 if kind == "palm" else 0, "variant": variant, "info": info, "yaw": yaw,
+		"tile": slot[0], "idx": slot[1]})
 	var b := Vector2i(floori(p.x / BIN), floori(p.z / BIN))
 	var arr: PackedInt32Array = _tree_bins.get(b, PackedInt32Array())
 	arr.append(id)
@@ -305,16 +330,14 @@ func _add_item(kind: String, p: Vector3, yaw: float, variant: int, sc: float) ->
 	var id := items.size()
 	var xf := Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * sc), p)
 	var it := {"kind": kind, "pos": p, "xform": xf, "alive": true, "variant": variant, "node": null, "tile": "", "idx": -1}
-	if kind in TILED_KINDS:
-		var tk := "%s:%d:%d:%d" % [kind, variant, floori(p.x / TILE), floori(p.z / TILE)]
-		if not _tiles.has(tk):
-			_tiles[tk] = {"kind": kind, "variant": variant, "xforms": []}
-		it["tile"] = tk
-		it["idx"] = _tiles[tk]["xforms"].size()
-		_tiles[tk]["xforms"].append(xf)
+	if not _committed:
+		var slot := _tile_add(kind, variant, xf)
+		it["tile"] = slot[0]
+		it["idx"] = slot[1]
 	else:
+		# added during play (a dropped coconut): its own node
 		var mi := MeshInstance3D.new()
-		mi.mesh = meshes[kind][variant]
+		mi.mesh = meshes[kind][variant][0]
 		mi.transform = xf
 		add_child(mi)
 		it["node"] = mi
@@ -325,24 +348,78 @@ func _add_item(kind: String, p: Vector3, yaw: float, variant: int, sc: float) ->
 	_bins[b] = arr
 
 
+func _tile_add(kind: String, variant: int, xf: Transform3D) -> Array:
+	var tk := "%s:%d:%d:%d" % [kind, variant, floori(xf.origin.x / TILE), floori(xf.origin.z / TILE)]
+	if not _tiles.has(tk):
+		_tiles[tk] = {"kind": kind, "variant": variant, "xforms": [], "mmis": []}
+	var t: Dictionary = _tiles[tk]
+	t["xforms"].append(xf)
+	return [tk, t["xforms"].size() - 1]
+
+
 func _commit_tiles() -> void:
+	var mmis := 0
+	var inst := 0
 	for tk in _tiles:
 		var t: Dictionary = _tiles[tk]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = meshes[t["kind"]][t["variant"]]
-		mm.instance_count = t["xforms"].size()
-		for i in t["xforms"].size():
-			mm.set_instance_transform(i, t["xforms"][i])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.visibility_range_end = RANGE[t["kind"]]
-		mmi.visibility_range_end_margin = 10.0
-		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
-		if t["kind"] in ["grass", "fern"]:
-			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(mmi)
-		t["mmi"] = mmi
+		var lods: Array = meshes[t["kind"]][t["variant"]]
+		var conf: Array = LODS[t["kind"]]
+		var buf := PackedFloat32Array()
+		for xf: Transform3D in t["xforms"]:
+			buf.append_array([xf.basis.x.x, xf.basis.y.x, xf.basis.z.x, xf.origin.x,
+				xf.basis.x.y, xf.basis.y.y, xf.basis.z.y, xf.origin.y,
+				xf.basis.x.z, xf.basis.y.z, xf.basis.z.z, xf.origin.z])
+		inst += t["xforms"].size()
+		for li in conf.size():
+			var c: Array = conf[li]
+			var mesh: ArrayMesh = lods[mini(li, lods.size() - 1)]
+			if mesh.get_surface_count() == 0:
+				continue
+			t["mmis"].append(_mmi(mesh, buf, t["xforms"].size(), c[0], c[1], GeometryInstance3D.SHADOW_CASTING_SETTING_ON if c[2] == 1 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF))
+			mmis += 1
+			if c[2] == 2:
+				# near trees: their full detail does not cast; LOD1 casts instead
+				t["mmis"].append(_mmi(lods[1], buf, t["xforms"].size(), c[0], c[1], GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY))
+				mmis += 1
+	_committed = true
+	stats["tiles"] = _tiles.size()
+	stats["multimeshes"] = mmis
+	stats["instances"] = inst
+
+
+## Scale every LOD distance (quality presets: farther detail costs more).
+func set_lod_scale(f: float) -> void:
+	for tk in _tiles:
+		for mmi: MultiMeshInstance3D in _tiles[tk]["mmis"]:
+			var r: Vector2 = mmi.get_meta("range")
+			mmi.visibility_range_begin = r.x * f
+			mmi.visibility_range_end = r.y * f
+
+
+func _mmi(mesh: Mesh, buf: PackedFloat32Array, n: int, begin: float, end: float, shadow: int) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = n
+	mm.buffer = buf
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.visibility_range_begin = begin
+	mmi.visibility_range_end = end
+	mmi.visibility_range_begin_margin = 2.0 if begin > 0.0 else 0.0
+	mmi.visibility_range_end_margin = 2.0
+	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	mmi.cast_shadow = shadow
+	mmi.set_meta("range", Vector2(begin, end))
+	add_child(mmi)
+	return mmi
+
+
+## Show / hide one instance in every LOD of its tile.
+func _set_instance(tile: String, idx: int, xf: Transform3D, visible_now: bool) -> void:
+	var hidden := Transform3D(Basis().scaled(Vector3.ONE * 0.0001), xf.origin)
+	for mmi: MultiMeshInstance3D in _tiles[tile]["mmis"]:
+		mmi.multimesh.set_instance_transform(idx, xf if visible_now else hidden)
 
 
 # ------------------------------------------------------------ interaction
@@ -404,12 +481,11 @@ func harvest(id: int) -> Dictionary:
 	it["alive"] = false
 	var kind: String = it["kind"]
 	var xf: Transform3D = it["xform"]
-	var mesh: Mesh = meshes[kind][it["variant"]]
+	var mesh: Mesh = meshes[kind][it["variant"]][0]
 	if it["node"] != null:
 		it["node"].queue_free()
 	else:
-		var t: Dictionary = _tiles[it["tile"]]
-		(t["mmi"] as MultiMeshInstance3D).multimesh.set_instance_transform(it["idx"], Transform3D(Basis().scaled(Vector3.ONE * 0.0001), xf.origin))
+		_set_instance(it["tile"], it["idx"], xf, false)
 	# the plant shrinks away and leaves a puff of leaves
 	var ghost := MeshInstance3D.new()
 	ghost.mesh = mesh
@@ -431,6 +507,14 @@ func hit_tree(id: int, at: Vector3) -> Dictionary:
 	var t: Dictionary = trees[id]
 	t["hits"] += 1
 	_shaking[id] = 0.5
+	if not _ghosts.has(id):
+		# a real node stands in for the instance while it shakes
+		var g := MeshInstance3D.new()
+		g.mesh = meshes[t["kind"]][t["variant"]][0]
+		g.transform = t["xform"]
+		add_child(g)
+		_ghosts[id] = g
+		_set_instance(t["tile"], t["idx"], t["xform"], false)
 	var out := {}
 	_burst(at, Color(0.55, 0.42, 0.28), 8, 0.25)
 	var top: Vector3 = t["body"].global_position + Vector3(0, 6.0, 0)
@@ -457,10 +541,13 @@ func tree_name(id: int) -> String:
 func _process(delta: float) -> void:
 	for id in _shaking.keys():
 		var r: float = _shaking[id] - delta
-		var mi: MeshInstance3D = trees[id]["node"]
+		var mi: MeshInstance3D = _ghosts[id]
 		if r <= 0.0:
 			_shaking.erase(id)
-			mi.set_instance_shader_parameter("shake", 0.0)
+			_ghosts.erase(id)
+			mi.queue_free()
+			var t: Dictionary = trees[id]
+			_set_instance(t["tile"], t["idx"], t["xform"], true)
 		else:
 			_shaking[id] = r
 			mi.set_instance_shader_parameter("shake", r * 2.0)

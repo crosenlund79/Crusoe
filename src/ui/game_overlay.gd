@@ -26,7 +26,7 @@ func _ready() -> void:
 	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(fade)
 	_hint = _label(18, Control.PRESET_CENTER_BOTTOM, Vector2(0, -60))
-	_hint.text = "WASD move  ·  Mouse look  ·  Shift sprint  ·  Space jump / swim up\n1 Calm  ·  2 Windy  ·  3 Storm  ·  N fly  ·  R back to beach  ·  F11 fullscreen  ·  Esc pause / quit"
+	_hint.text = "WASD move  ·  Mouse look  ·  Shift sprint  ·  Space jump / swim up\n1 Calm  ·  2 Windy  ·  3 Storm  ·  N fly  ·  R back to beach  ·  F11 fullscreen  ·  Esc pause / quit\nF3 performance overlay  ·  F4 quality  ·  F5 dig / F6 fill  ·  F7 isolate systems  ·  F8 benchmark"
 	_hint.modulate.a = 0.0
 	_toast = _label(24, Control.PRESET_CENTER_TOP, Vector2(0, 60))
 	_toast.modulate.a = 0.0

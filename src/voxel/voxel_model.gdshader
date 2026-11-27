@@ -5,7 +5,8 @@
 // (global wind_strength / wind_dir), back-lit translucent leaves, and a
 // `shake` instance uniform for hit reactions.
 // UV.x = model material id (1 rigid, 2 leaf, 3 flower/soft, 4 wet/glossy),
-// UV.y = per-voxel random, UV2 = face corner.
+// UV.y = face layer, UV2 = face coordinates in voxel units (the greedy
+// mesher merges faces, so the per-voxel jitter and bevel come from these).
 shader_type spatial;
 render_mode depth_draw_opaque, cull_back, specular_schlick_ggx;
 
@@ -13,6 +14,7 @@ global uniform float wind_strength;
 global uniform vec2 wind_dir;
 
 uniform float bevel = 0.2;
+uniform float jitter = 0.08;
 // sway displacement (m) per metre^2 of height at full wind
 uniform float bend = 0.0;
 // flutter amplitude (m) of leaf voxels at full wind
@@ -23,6 +25,12 @@ uniform vec3 axis_top = vec3(0.0, 0.0, 0.0);
 
 instance uniform float shake = 0.0;
 instance uniform float fade = 1.0;
+
+float hash13(vec3 p) {
+	p = fract(p * 0.1031);
+	p += dot(p, p.zyx + 31.32);
+	return fract((p.x + p.y) * p.z);
+}
 
 vec3 to_linear(vec3 c) {
 	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
@@ -60,7 +68,10 @@ void vertex() {
 void fragment() {
 	vec3 c = to_linear(COLOR.rgb);
 	float kind = UV.x;
-	vec2 e2 = min(UV2, 1.0 - UV2);
+	float rnd = hash13(vec3(floor(UV2), UV.y));
+	c *= 1.0 + (rnd - 0.5) * 2.0 * jitter;
+	vec2 fc = fract(UV2);
+	vec2 e2 = min(fc, 1.0 - fc);
 	float edge = min(e2.x, e2.y);
 	float px = length(fwidth(UV2));
 	float show = 1.0 - smoothstep(0.15, 0.5, px);
@@ -76,7 +87,6 @@ void fragment() {
 	}
 	if (fade < 0.99) {
 		// dissolve (harvested plants, fading props)
-		float r = fract(UV.y * 7.31);
-		if (r > fade) discard;
+		if (rnd > fade) discard;
 	}
 }
