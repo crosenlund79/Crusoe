@@ -1,37 +1,35 @@
-# Godot / Claude Starter Pack — v1.2
+# Crusoe — Mission 001 "A Shore Unknown"
 
-Reusable **development instructions and design conventions** for future Godot 4 projects; this is **not a game, a functioning asset loader, or an implemented test framework**. We improve this pack with the user, ChatGPT and Claude before promoting a reviewed version to `main`.
+First-person voxel survival prototype set on a small, isolated island in French Polynesia. Godot **4.7.2**, Forward+.
 
-## Contents
+**Current state: Checkpoint A — visual prototype.** You wake on the beach beside the wreckage and an exhausted companion, and can walk, swim and climb the whole island and switch the weather. Resource gathering, HUD, audio, menus and the F10 developer menu are Checkpoint B (pending approval).
 
-| File | Responsibility |
+## Run
+
+- Editor: open the folder in Godot 4.7.x and press Play (starts straight into the game).
+- Windows: download the `Crusoe-windows-x64-<sha>` artifact from the *Windows build* GitHub Actions run, extract, run `Crusoe.exe`. Controls are in the bundled `README.txt` (H / F1 in game).
+
+## Layout
+
+| Folder | Responsibility |
 | --- | --- |
-| `CLAUDE.md` | Claude's entry point, preflight and work modes |
-| `docs/GODOT_CLAUDE_GUIDELINES.md` | Single authority for engineering, source control, scope and delivery rules |
-| `docs/DESIGN_WORKFLOW.md` | User / ChatGPT / Claude decision and handoff process |
-| `docs/PROJECT_BRIEF.md` | Single record for each game's design and approved current objective |
-| `docs/BACKLOG.md` | Deferred observations, never implicit authorization |
-| `assets/README.md` | Runtime art/audio override contract (`template_` fallbacks) |
-| `custom/` | User-owned override folder (`graphics/`, `audio/`); `.gdignore` keeps Godot from importing/packing it |
-| `tests/README.md` | Module, integration, manual and environment test expectations |
-| `.gitignore` | Editor-generated, local and binary artifacts ignored by default |
+| `src/terrain/` | Island generator (heightfield + stamped features), editable voxel volume (`TerrainData`), chunk mesher, chunk meshes + collision, terrain shader |
+| `src/voxel/` | Small-model voxel grid/mesher (from VoxelRacing / SirensWentQuiet), `Sculpt` builder, shared voxel model shader |
+| `src/ocean/` | Gerstner ocean shader + camera-centred grid, CPU wave model for swimming |
+| `src/weather/` | Shared `WeatherState` (global shader uniforms), sky shader, sun/fog/lightning/rain |
+| `src/vegetation/` | Palm / tamanu / pandanus / shrub / fern / grass models, placement, MultiMesh tiles (harvest/hit code present, not yet hooked to input) |
+| `src/props/` | Wreckage and the old campsite |
+| `src/characters/` | Voxel humanoid and the companion |
+| `src/player/` | First-person controller (step-up over voxel ledges, wading, swimming) |
+| `src/ui/` | Checkpoint A overlay (loading, fade, hints) |
+| `src/common/` | Asset resolver (custom/ overrides; used once audio arrives in Checkpoint B) |
+| `tools/` | Dev checks: `check.sh` (parse all scripts), `smoke.gd` (headless smoke test), `shots.gd` + `run_gfx.sh` (screenshots with software Vulkan) |
 
-## Pilot this master pack
+## Checks
 
-1. Review the rules and check for gaps or needless complexity with Claude Code in **review-only mode**.
-2. Approve changes explicitly. Keep review edits on a working branch, then inspect and merge to `main` only after approval.
-3. When stable, optionally mark `_StarterGodotPack` as a **GitHub template repository**.
-4. For a new project, choose **Use this template**, then complete `docs/PROJECT_BRIEF.md` and hold a design review **before any game code**.
+```bash
+GODOT=/path/to/godot tools/check.sh
+godot --headless --path . -s res://tools/smoke.gd
+```
 
-### Starter review prompt
-
-> This is the `_StarterGodotPack` reusable template, not a game. Read `CLAUDE.md` and all referenced guidance. Review for contradictory rules, real Godot 4 pitfalls, unnecessary complexity and scope creep. Propose minimal improvements with trade-offs. Do not edit files, create branches, generate game code or export a build without my explicit approval.
-
-## Reuse in a game repository
-
-- **Replace this README with the game's README.** Preserve `CLAUDE.md`, the rules and relevant conventions; fill out `docs/PROJECT_BRIEF.md` only with user-confirmed decisions.
-- `src/<module>/`, automated tests and the minimal asset resolver are introduced when an approved game objective needs them—not prebuilt speculatively in this template.
-- The runtime override behavior (Windows/Linux, effective after restarting the game) is required in games that use replaceable assets. This documentation **does not itself implement that loader**; the first relevant implementation must test it.
-- Template updates do **not** automatically flow into existing games. Review changes case by case.
-
-**Operating principle:** Build what's needed. Test it. Preserve what works. Report what was discovered. Then stop.
+Project rules: `CLAUDE.md` and `docs/`.

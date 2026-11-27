@@ -1,31 +1,31 @@
 # Project Brief — Single design and task handoff record
 
-This is the **master template**, not an active game. Complete it collaboratively when creating a game. This file **records** decisions and approvals; it never grants them. Only the user can approve scope, in their message in the current conversation. **Undecided = ask, don't choose.**
+Active game: **Crusoe** (Mission 001). This file **records** decisions and approvals; it never grants them. Only the user can approve scope, in their message in the current conversation. **Undecided = ask, don't choose.**
 
 ## Game decisions (user-confirmed only)
 
-- **Game title:** Undecided
-- **Godot version (pin minor, e.g. 4.x):** Undecided
-- **Premise / core player loop:** Undecided
-- **Perspective / art direction:** Undecided
-- **Confirmed mechanics and constraints:** None
-- **Explicitly out of scope:** Undecided
-- **Existing modules / boundaries:** None; no game code in starter pack
-- **Testing framework (GUT or GdUnit4) and commands:** Undecided until first implemented module
-- **Target platforms:** Undecided (runtime asset overrides currently cover Windows/Linux only; other platforms need an explicit decision)
+- **Game title:** Working title "Crusoe" (repository name); Mission 001 is titled "A Shore Unknown"
+- **Godot version (pin minor, e.g. 4.x):** 4.7 (4.7.2-stable, as VoxelRacing and SirensWentQuiet)
+- **Premise / core player loop:** Stranded on a small tropical island in French Polynesia after a maritime accident; classic survival-crafting with one end goal: get off the island. Nature is the danger; not horror, no supernatural elements
+- **Perspective / art direction:** First person; voxel world that must still look beautiful (turquoise lagoon, beaches, dense tropical vegetation, volcanic interior)
+- **Confirmed mechanics and constraints:** Small handcrafted/procedurally assisted island with water in every direction; terrain must stay editable (future excavation/building); weather state drives wind, waves, vegetation, sky; eventual host-authoritative co-op multiplayer kept in mind; companion survivor present but its role is undecided
+- **Explicitly out of scope:** For Mission 001: hunger/thirst, crafting trees, inventory management, excavation gameplay, mining, smelting, building, wildlife AI, combat, companion AI, story/quests, escape mechanics, full multiplayer, save/load
+- **Existing modules / boundaries:** See README layout (terrain, voxel, ocean, weather, vegetation, props, characters, player, ui, common)
+- **Testing framework (GUT or GdUnit4) and commands:** User directed smoke testing only for Mission 001: `tools/smoke.gd` (headless) and `tools/check.sh`; no framework chosen yet
+- **Target platforms:** Windows x64 portable build via GitHub Actions (user-requested for Mission 001)
 - **Asset override notes:** Runtime `custom/` folder overrides required; see `assets/README.md`
 
 ## Current approved development objective
 
-**Status: None.** This heading records an objective *after* the user approves it in conversation; it is not an instruction to implement, and a later task needs fresh approval.
+**Status: Mission 001, Checkpoint A (visual prototype) in delivery.**
 
-- **User approval (reference / summary):** None
-- **Objective (one by default):** None
-- **In scope:** None
-- **Out of scope:** None
-- **Acceptance criteria / done when:** None
-- **Relevant module tests:** None
-- **Relevant integration/manual checks:** None
+- **User approval (reference / summary):** User message "Mission 001 — A Shore Unknown" (2026-11-27), then "Change to delivery strategy" introducing Checkpoint A; Checkpoint B only after explicit approval.
+- **Objective:** Checkpoint A — playable visual prototype of the island.
+- **In scope:** Voxel terrain + collision; ocean, sky, weather, lighting; vegetation; wreckage and opening beach; companion; first-person movement/look/collision; weather hotkeys; a way to exit; launch straight into the game; Windows x64 Actions build.
+- **Out of scope (Checkpoint B, pending approval, not cancelled):** Tree interaction, harvesting, resources + HUD, environmental audio, menus and settings, F10 developer menu, remaining Mission 001 requirements.
+- **Acceptance criteria / done when:** Smoke test passes; pushed; Windows artifact built and downloadable; user playtests visually.
+- **Relevant module tests:** `tools/smoke.gd` (boot, intro, walk/step-up, jump, weather keys, swimming).
+- **Relevant integration/manual checks:** User visual playtest of the Windows build.
 
 ## Proposals awaiting user approval
 

@@ -1,0 +1,64 @@
+; Engine configuration file.
+; Pinned to Godot 4.7.x (see docs/PROJECT_BRIEF.md).
+
+config_version=5
+
+[application]
+
+config/name="Crusoe"
+config/description="Mission 001 - A Shore Unknown: a first-person voxel survival visual prototype."
+config/version="0.1.0-m001"
+run/main_scene="res://src/main/game.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+boot_splash/bg_color=Color(0.05, 0.11, 0.15, 1)
+boot_splash/show_image=false
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+common/physics_ticks_per_second=60
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+rendering_device/driver.windows="vulkan"
+rendering_device/fallback_to_d3d12=true
+rendering_device/fallback_to_opengl3=true
+anti_aliasing/quality/msaa_3d=2
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+environment/defaults/default_clear_color=Color(0.55, 0.75, 0.9, 1)
+
+[shader_globals]
+
+wind_strength={
+"type": "float",
+"value": 0.2
+}
+wind_dir={
+"type": "vec2",
+"value": Vector2(0.8, 0.6)
+}
+wave_height={
+"type": "float",
+"value": 0.4
+}
+storm={
+"type": "float",
+"value": 0.0
+}
+sun_dir={
+"type": "vec3",
+"value": Vector3(0.3, 0.8, 0.5)
+}
+ocean_time={
+"type": "float",
+"value": 0.0
+}
