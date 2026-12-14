@@ -76,4 +76,4 @@ jobs:
         with:
           name: Crusoe-windows-x64-${{ github.sha }}
           path: build/windows/
-          retention-days: 30
+          retention-days: 3
