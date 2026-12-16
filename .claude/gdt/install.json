@@ -1,0 +1,16 @@
+{
+  "schema": "frogbox.gdt.install/1",
+  "gdt_version": "0.2.3",
+  "source_ref": "gdt-v0.2.3",
+  "source_commit": "875b7baea256e9bcefcb33e540ef4d930868bd07",
+  "source": "https://github.com/crosenlund79/GameDevTracker",
+  "installed_at": "2026-12-16T01:17:38Z",
+  "files": {
+    ".claude/gdt/gdt.sh": "bd4fc4bc3970228cdc103de9bc8bf06b6c91c7eb52d5a29e683f67817de8d6bc",
+    ".claude/gdt/gdt.ps1": "0b0e97273bed654b86dbef5abe780b26dde72e1be4c743de564badbc21397ede"
+  },
+  "blocks": {
+    "CLAUDE.md": "0ada2099cf0ab516c7cacf826b3f08e5c841c021a65ca536460b9c29a8161fbd",
+    ".gitattributes": "e76bf62b1dc5556598fb0d34c82b21aaaeaa5ed56f37e53b3bdde77062117cb0"
+  }
+}

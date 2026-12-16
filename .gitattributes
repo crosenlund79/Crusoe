@@ -1,0 +1,3 @@
+# >>> FrogBox GDT
+.claude/gdt/*.sh text eol=lf
+# <<< FrogBox GDT

@@ -1,0 +1,7 @@
+{
+  "schema": "frogbox.gdt.config/2",
+  "enabled": true,
+  "public_name": "Crusoe",
+  "project_id": "p-754826f600",
+  "tracker_repo": "crosenlund79/GameDevTracker"
+}
